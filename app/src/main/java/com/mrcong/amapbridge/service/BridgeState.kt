@@ -1,5 +1,6 @@
 package com.mrcong.amapbridge.service
 
+import com.mrcong.amapbridge.snapshot.NavSnapshot
 import com.mrcong.amapbridge.transport.TransportKind
 import com.mrcong.amapbridge.transport.TransportState
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -30,6 +31,7 @@ object BridgeState {
     val lastPayloadAt = MutableStateFlow(0L)
     val lastSentAt = MutableStateFlow(0L)
     val lastError = MutableStateFlow<String?>(null)
+    val latestSnapshot = MutableStateFlow(NavSnapshot())
 
     fun recordBroadcast(keyType: Int, ts: Long) {
         source.update {
@@ -47,6 +49,7 @@ object BridgeState {
         lastPayload.value = payload
         lastPayloadAt.value = ts
         lastSentAt.value = ts
+        lastError.value = null
     }
 
     fun recordTestSent(payload: String, ts: Long) {
