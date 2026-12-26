@@ -1,0 +1,17 @@
+.gradle/
+build/
+**/build/
+local.properties
+*.iml
+.idea/
+.kotlin/
+captures/
+*.apk
+*.aab
+*.jks
+*.keystore
+.tools/
+.venv/
+node_modules/
+tools/node_modules/
+.openidea/
