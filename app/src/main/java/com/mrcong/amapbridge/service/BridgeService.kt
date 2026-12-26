@@ -30,6 +30,8 @@ import com.mrcong.amapbridge.transport.TransportConfig
 import com.mrcong.amapbridge.transport.TransportKind
 import com.mrcong.amapbridge.transport.TransportManager
 import com.mrcong.amapbridge.transport.TransportState
+import com.mrcong.amapbridge.transport.ble.BleGattTransport
+import com.mrcong.amapbridge.transport.ble.BleLoopbackPeripheral
 import com.mrcong.amapbridge.transport.mqtt.MqttConfig
 import com.mrcong.amapbridge.transport.mqtt.MqttTopics
 import com.mrcong.amapbridge.transport.mqtt.MqttTransport
@@ -67,6 +69,7 @@ class BridgeService : Service() {
 
     private var udpLoopback: UdpLoopbackReceiver? = null
     private var loopbackPort: Int = 0
+    private var bleLoopback: BleLoopbackPeripheral? = null
     private var receiver: AmapBroadcastReceiver? = null
     private var settingsJob: Job? = null
     private var foregroundStarted = false
@@ -211,7 +214,8 @@ class BridgeService : Service() {
                 retain = cfg.mqttRetain,
             ),
         )
-        TransportKind.BLE, TransportKind.SPP -> throw IllegalStateException("${cfg.kind.label} 传输将在后续里程碑实现")
+        TransportKind.BLE -> BleGattTransport(this, cfg.bleAddress, cfg.bleName)
+        TransportKind.SPP -> throw IllegalStateException("经典蓝牙 SPP 传输将在 M4 接入")
     }
 
     private fun applyLoopbacks(s: AppSettings) {
@@ -225,6 +229,15 @@ class BridgeService : Service() {
         } else if (udpLoopback != null) {
             udpLoopback?.stop()
             udpLoopback = null
+        }
+
+        if (s.bleLoopback) {
+            if (bleLoopback == null) {
+                bleLoopback = BleLoopbackPeripheral(this).also { it.start() }
+            }
+        } else if (bleLoopback != null) {
+            bleLoopback?.stop()
+            bleLoopback = null
         }
     }
 
@@ -326,6 +339,8 @@ class BridgeService : Service() {
         transportManager.stop()
         udpLoopback?.stop()
         udpLoopback = null
+        bleLoopback?.stop()
+        bleLoopback = null
         serviceScope.cancel()
         unregisterAmapReceiver()
         EventLogStore.appendNote(LogLevel.INFO, "桥接服务已停止")

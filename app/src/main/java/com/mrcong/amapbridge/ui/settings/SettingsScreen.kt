@@ -1,5 +1,11 @@
 package com.mrcong.amapbridge.ui.settings
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -9,16 +15,19 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -31,17 +40,29 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.mrcong.amapbridge.log.EventLogStore
 import com.mrcong.amapbridge.settings.AppSettings
 import com.mrcong.amapbridge.settings.DeviceIdentity
 import com.mrcong.amapbridge.settings.SettingsStore
 import com.mrcong.amapbridge.transport.TransportKind
+import com.mrcong.amapbridge.transport.ble.BleScanner
 import com.mrcong.amapbridge.transport.mqtt.MqttTopics
 import kotlinx.coroutines.launch
+
+private fun blePermissions(): Array<String> =
+    if (Build.VERSION.SDK_INT >= 31) {
+        arrayOf(
+            Manifest.permission.BLUETOOTH_SCAN,
+            Manifest.permission.BLUETOOTH_CONNECT,
+            Manifest.permission.BLUETOOTH_ADVERTISE,
+        )
+    } else {
+        arrayOf(Manifest.permission.ACCESS_FINE_LOCATION)
+    }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -54,6 +75,8 @@ fun SettingsScreen() {
     val cur = draft ?: persisted
     val dirty = draft != null && draft != persisted
     val androidIdShort = remember { DeviceIdentity.androidIdShort(context) }
+
+    val devPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { }
 
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
@@ -92,7 +115,7 @@ fun SettingsScreen() {
             }
             when (cur.transportKind) {
                 TransportKind.UDP -> UdpSection(cur) { draft = it }
-                TransportKind.BLE -> BleSection(cur)
+                TransportKind.BLE -> BleSection(cur) { draft = it }
                 TransportKind.SPP -> SppSection(cur)
                 TransportKind.MQTT -> MqttSection(cur, androidIdShort) { draft = it }
             }
@@ -124,10 +147,23 @@ fun SettingsScreen() {
                 cur.udpLoopback,
                 subtitle = "本机监听 127.0.0.1:<UDP 端口>；把 UDP 目标地址填 127.0.0.1 即可验证整条链路，日志页会显示“UDP 回环收到 N B”。",
             ) { draft = cur.copy(udpLoopback = it) }
+            SwitchRow(
+                "BLE 本机回环自测（本机 GATT 外设）",
+                cur.bleLoopback,
+                subtitle = "开启后本机同时广播 NUS 外设；在 BLE 传输里扫描并选择本机设备即可验证 BLE 链路，日志页显示“BLE 回环收到完整消息”。",
+            ) { on ->
+                draft = cur.copy(bleLoopback = on)
+                if (on) {
+                    val missing = blePermissions().filter {
+                        ContextCompat.checkSelfPermission(context, it) != PackageManager.PERMISSION_GRANTED
+                    }
+                    if (missing.isNotEmpty()) devPermLauncher.launch(missing.toTypedArray())
+                }
+            }
         }
 
         SettingsCard("关于") {
-            Text("AmapBridge 0.1.0（M2）", style = MaterialTheme.typography.bodyMedium)
+            Text("AmapBridge 0.1.0（M3）", style = MaterialTheme.typography.bodyMedium)
             Text(
                 "监听 AUTONAVI_STANDARD_BROADCAST_SEND，把高德导航状态聚合成快照 JSON，经 UDP / BLE / SPP / MQTT 发给 ESP32。",
                 style = MaterialTheme.typography.bodySmall,
@@ -137,7 +173,6 @@ fun SettingsScreen() {
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun UdpSection(cur: AppSettings, update: (AppSettings) -> Unit) {
     OutlinedTextField(
@@ -153,10 +188,73 @@ private fun UdpSection(cur: AppSettings, update: (AppSettings) -> Unit) {
 }
 
 @Composable
-private fun BleSection(cur: AppSettings) {
+private fun BleSection(cur: AppSettings, update: (AppSettings) -> Unit) {
+    val context = LocalContext.current
+    val scanner = remember { BleScanner(context) }
+    val results by scanner.results.collectAsStateWithLifecycle()
+    val scanning by scanner.scanning.collectAsStateWithLifecycle()
+    var scanMessage by remember { mutableStateOf<String?>(null) }
+    DisposableEffect(Unit) { onDispose { scanner.stop() } }
+
+    val perms = remember { blePermissions() }
+    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { granted ->
+        if (granted.isNotEmpty() && granted.values.all { it }) {
+            val ok = scanner.start()
+            scanMessage = if (!ok) scanner.lastError else null
+        } else {
+            scanMessage = "需要蓝牙权限才能扫描（BLUETOOTH_SCAN / CONNECT）"
+        }
+    }
+
     InfoRowText("已选设备", if (cur.bleDeviceAddress.isEmpty()) "未选择" else "${cur.bleDeviceName} (${cur.bleDeviceAddress})")
+    OutlinedTextField(
+        value = cur.bleDeviceAddress,
+        onValueChange = { addr ->
+            update(cur.copy(bleDeviceAddress = addr.trim().uppercase(), bleDeviceName = cur.bleDeviceName.ifBlank { "手动" }))
+        },
+        label = { Text("BLE 设备地址（MAC，也可扫描后自动填入）") },
+        singleLine = true,
+        modifier = Modifier.fillMaxWidth(),
+    )
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        OutlinedButton(onClick = {
+            scanMessage = null
+            val missing = perms.filter { ContextCompat.checkSelfPermission(context, it) != PackageManager.PERMISSION_GRANTED }
+            if (missing.isNotEmpty()) {
+                launcher.launch(missing.toTypedArray())
+            } else {
+                val ok = scanner.start()
+                scanMessage = if (!ok) scanner.lastError else null
+            }
+        }) { Text(if (scanning) "扫描中…" else "扫描附近 BLE 设备") }
+        if (scanning) {
+            OutlinedButton(onClick = { scanner.stop() }) { Text("停止") }
+        }
+    }
+    scanMessage?.let {
+        Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+    }
+    if (results.isNotEmpty()) {
+        results.forEach { item ->
+            Row(
+                Modifier.fillMaxWidth().clickable {
+                    update(cur.copy(bleDeviceAddress = item.address, bleDeviceName = item.name))
+                    scanner.stop()
+                }.padding(vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(item.name, style = MaterialTheme.typography.bodyMedium)
+                    Text(item.address, fontFamily = FontFamily.Monospace, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                Text("${item.rssi} dBm", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+    } else if (scanning) {
+        Text("正在搜索 ESP32 / AmapBridge / NUS 广播…", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
     Text(
-        "BLE 传输与设备扫描将在 M3 接入（NUS 服务 UUID 6E400001-…）。",
+        "过滤条件：广播含 NUS 服务 UUID（6E400001-…）或名称以 ESP32 / AmapBridge 开头。没有 ESP32 时可在下方开发者选项开启“BLE 本机回环自测”，再回来扫描本机广播。",
         style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
@@ -172,7 +270,6 @@ private fun SppSection(cur: AppSettings) {
     )
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun MqttSection(cur: AppSettings, androidIdShort: String, update: (AppSettings) -> Unit) {
     OutlinedTextField(

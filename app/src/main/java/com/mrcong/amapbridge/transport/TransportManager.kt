@@ -4,6 +4,7 @@ import com.mrcong.amapbridge.protocol.ProtocolV1
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -111,6 +112,8 @@ class TransportManager(
                 if (job?.isActive == true && _status.value.state !is TransportState.Failed) {
                     _status.value = ConnectionStatus(cfg.kind, TransportState.Disconnected)
                 }
+            } catch (e: TimeoutCancellationException) {
+                _status.value = ConnectionStatus(cfg.kind, TransportState.Failed("连接超时"))
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
@@ -132,6 +135,10 @@ class TransportManager(
         pending = null
         try {
             t.send(p.first, p.second)
+        } catch (e: TimeoutCancellationException) {
+            pending = p
+            _status.value = ConnectionStatus(_status.value.kind, TransportState.Failed("发送超时"))
+            runCatching { t.close() }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Throwable) {
@@ -153,6 +160,11 @@ class TransportManager(
         return try {
             t.send(payload, msgType)
             true
+        } catch (e: TimeoutCancellationException) {
+            pending = payload to msgType
+            _status.value = ConnectionStatus(_status.value.kind, TransportState.Failed("发送超时"))
+            runCatching { t.close() }
+            false
         } catch (e: CancellationException) {
             throw e
         } catch (e: Throwable) {
