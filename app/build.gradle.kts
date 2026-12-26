@@ -43,6 +43,11 @@ android {
     testOptions {
         unitTests.isReturnDefaultValues = true
     }
+
+    lint {
+        // release 构建不跑 lintVital（会额外拉取 groovy/httpclient 等大依赖，慢且易受网络影响）
+        checkReleaseBuilds = false
+    }
 }
 
 kotlin {

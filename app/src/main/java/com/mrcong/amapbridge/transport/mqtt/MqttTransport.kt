@@ -95,8 +95,11 @@ class MqttTransport(
             withTimeoutOrNull(15_000) { connectAndAwait(c, options) }
                 ?: throw IllegalStateException("MQTT 连接超时（15 s）")
             _state.value = TransportState.Connected("$host:${config.port} · ${config.prefix}")
-            runCatching {
-                publishInternal(c, MqttTopics.statusTopic(config.prefix), MqttTopics.statusOnlinePayload(System.currentTimeMillis()), 1, true)
+            // 上线状态尽力而为，最多等 5 s，不阻塞连接建立
+            withTimeoutOrNull(5_000) {
+                runCatching {
+                    publishInternal(c, MqttTopics.statusTopic(config.prefix), MqttTopics.statusOnlinePayload(System.currentTimeMillis()), 1, true)
+                }
             }
         } catch (e: Throwable) {
             runCatching { c.close() }

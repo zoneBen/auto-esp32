@@ -12,6 +12,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 data class TransportConfig(
     val kind: TransportKind = TransportKind.UDP,
@@ -52,6 +53,9 @@ data class ConnectionStatus(
 /**
  * 管理当前生效的传输：指数退避重连（1/2/4/8/16/30 s）；未连接时只保留最新一条待发消息，
  * 连接成功后立刻补发。配置未变化时重复 [start] 为 no-op。
+ *
+ * 任何失败（连接异常/超时、发送失败/超时）都会关闭旧传输并重新进入重连循环，
+ * 不依赖外部事件恢复，避免后台网络抖动后停留在失败状态。
  */
 class TransportManager(
     private val scope: CoroutineScope,
@@ -98,22 +102,25 @@ class TransportManager(
 
     private suspend fun runLoop(cfg: TransportConfig) {
         var attempt = 0
-        val self = currentCoroutineContext()[Job]
         while (currentCoroutineContext().isActive) {
             val t = factory(cfg)
             transport = t
             _status.value = ConnectionStatus(cfg.kind, TransportState.Connecting(""))
             try {
-                t.open()
-                _status.value = ConnectionStatus(cfg.kind, t.state.value as? TransportState.Connected ?: TransportState.Connected(""))
+                val opened = withTimeoutOrNull(OPEN_TIMEOUT_MS) { t.open() }
+                if (opened == null) throw IllegalStateException("连接超时（${OPEN_TIMEOUT_MS / 1000} s）")
+                _status.value = ConnectionStatus(
+                    cfg.kind,
+                    (t.state.value as? TransportState.Connected) ?: TransportState.Connected(""),
+                )
                 attempt = 0
                 flushPending(t)
                 t.awaitClosed()
-                if (job?.isActive == true && _status.value.state !is TransportState.Failed) {
+                if (_status.value.state !is TransportState.Failed) {
                     _status.value = ConnectionStatus(cfg.kind, TransportState.Disconnected)
                 }
             } catch (e: TimeoutCancellationException) {
-                _status.value = ConnectionStatus(cfg.kind, TransportState.Failed("连接超时"))
+                _status.value = ConnectionStatus(cfg.kind, TransportState.Failed("操作超时"))
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
@@ -123,7 +130,6 @@ class TransportManager(
                 if (transport === t) transport = null
             }
             if (!currentCoroutineContext().isActive) break
-            if (job !== self || job?.isActive != true) break
             val wait = backoffMs.getOrElse(attempt) { backoffMs.lastOrNull() ?: 30_000L }
             attempt++
             delay(wait)
@@ -136,16 +142,18 @@ class TransportManager(
         try {
             t.send(p.first, p.second)
         } catch (e: TimeoutCancellationException) {
-            pending = p
-            _status.value = ConnectionStatus(_status.value.kind, TransportState.Failed("发送超时"))
-            runCatching { t.close() }
+            failSend(t, p, "发送超时")
         } catch (e: CancellationException) {
             throw e
         } catch (e: Throwable) {
-            pending = p
-            _status.value = ConnectionStatus(_status.value.kind, TransportState.Failed(e.message ?: "发送失败"))
-            runCatching { t.close() }
+            failSend(t, p, e.message ?: "发送失败")
         }
+    }
+
+    private fun failSend(t: Transport, p: Pair<ByteArray, Byte>, message: String) {
+        pending = p
+        _status.value = ConnectionStatus(_status.value.kind, TransportState.Failed(message))
+        runCatching { t.close() }
     }
 
     /**
@@ -161,17 +169,17 @@ class TransportManager(
             t.send(payload, msgType)
             true
         } catch (e: TimeoutCancellationException) {
-            pending = payload to msgType
-            _status.value = ConnectionStatus(_status.value.kind, TransportState.Failed("发送超时"))
-            runCatching { t.close() }
+            failSend(t, payload to msgType, "发送超时")
             false
         } catch (e: CancellationException) {
             throw e
         } catch (e: Throwable) {
-            pending = payload to msgType
-            _status.value = ConnectionStatus(_status.value.kind, TransportState.Failed(e.message ?: "发送失败"))
-            runCatching { t.close() }
+            failSend(t, payload to msgType, e.message ?: "发送失败")
             false
         }
+    }
+
+    companion object {
+        private const val OPEN_TIMEOUT_MS = 25_000L
     }
 }

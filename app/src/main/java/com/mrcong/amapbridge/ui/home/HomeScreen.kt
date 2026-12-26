@@ -21,6 +21,9 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -29,6 +32,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.mrcong.amapbridge.service.BridgeService
 import com.mrcong.amapbridge.service.BridgeState
@@ -42,6 +46,7 @@ import com.mrcong.amapbridge.ui.InfoRow
 import com.mrcong.amapbridge.ui.StatusPill
 import com.mrcong.amapbridge.ui.fmtDateTime
 import com.mrcong.amapbridge.ui.fmtTime
+import com.mrcong.amapbridge.ui.isIgnoringBatteryOptimizations
 
 @Composable
 fun HomeScreen(onOpenLogs: () -> Unit, onOpenSettings: () -> Unit) {
@@ -59,6 +64,12 @@ fun HomeScreen(onOpenLogs: () -> Unit, onOpenSettings: () -> Unit) {
 
     val notifLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
         BridgeService.start(context)
+    }
+
+    var batteryIgnoring by remember { mutableStateOf(isIgnoringBatteryOptimizations(context)) }
+    LifecycleResumeEffect(Unit) {
+        batteryIgnoring = isIgnoringBatteryOptimizations(context)
+        onPauseOrDispose { }
     }
 
     Column(
@@ -95,6 +106,13 @@ fun HomeScreen(onOpenLogs: () -> Unit, onOpenSettings: () -> Unit) {
                     Text(if (running) "停止桥接" else "开始桥接")
                 }
                 InfoRow("高德广播源", if (source.lastBroadcastAt > 0) "${fmtDateTime(source.lastBroadcastAt)} · KEY_TYPE ${source.lastKeyType} · 累计 ${source.total}" else "尚未收到")
+                if (running && !batteryIgnoring) {
+                    Text(
+                        "后台保活未设置：锁屏/切后台可能被系统冻结导致推送中断，请到“设置 → 后台保活”申请忽略电池优化（ColorOS 还需允许后台运行/自启动）。",
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
             }
         }
 

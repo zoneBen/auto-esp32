@@ -1,5 +1,7 @@
 package com.mrcong.amapbridge.ui
 
+import android.content.Context
+import android.os.PowerManager
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -47,6 +49,11 @@ fun InfoRow(label: String, value: String, labelWidth: Int = 92) {
             modifier = Modifier.weight(1f),
         )
     }
+}
+
+fun isIgnoringBatteryOptimizations(context: Context): Boolean {
+    val pm = context.getSystemService(PowerManager::class.java) ?: return false
+    return runCatching { pm.isIgnoringBatteryOptimizations(context.packageName) }.getOrDefault(false)
 }
 
 fun fmtTime(ts: Long): String = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date(ts))

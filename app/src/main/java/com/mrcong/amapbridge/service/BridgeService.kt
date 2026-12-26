@@ -6,7 +6,9 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ServiceInfo
+import android.net.wifi.WifiManager
 import android.os.Build
+import android.os.PowerManager
 import android.os.IBinder
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
@@ -78,6 +80,9 @@ class BridgeService : Service() {
     private var requestsSent = false
     private var lastSendOk = true
     private var lastLoggedTransportError: String? = null
+    private var wakeLock: PowerManager.WakeLock? = null
+    private var wifiLock: WifiManager.WifiLock? = null
+    private var lastTransportState: TransportState? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -143,6 +148,7 @@ class BridgeService : Service() {
     private fun startBridge() {
         BridgeState.running.value = true
         BridgeState.resetForNewRun()
+        acquireKeepAliveLocks()
         EventLogStore.appendNote(LogLevel.INFO, "桥接服务已启动")
         scheduler.start()
         settingsJob = serviceScope.launch {
@@ -242,6 +248,14 @@ class BridgeService : Service() {
     }
 
     private fun applyTransportStatus(st: ConnectionStatus) {
+        val prev = lastTransportState
+        if (st.state is TransportState.Connected && prev !is TransportState.Connected) {
+            val detail = (st.state as TransportState.Connected).detail
+            EventLogStore.appendNote(LogLevel.INFO, "传输已连接: ${st.kind.label}${if (detail.isNotBlank()) " · $detail" else ""}")
+        } else if (prev is TransportState.Connected && st.state !is TransportState.Connected) {
+            EventLogStore.appendNote(LogLevel.WARN, "传输断开/重连中: ${st.kind.label}")
+        }
+        lastTransportState = st.state
         BridgeState.transportKind.value = st.kind
         BridgeState.transportState.value = st.state
         if (st.state is TransportState.Connected) BridgeState.lastError.value = null
@@ -332,11 +346,50 @@ class BridgeService : Service() {
         }
     }
 
+    private fun acquireKeepAliveLocks() {
+        if (wakeLock == null) {
+            runCatching {
+                val pm = getSystemService(PowerManager::class.java)
+                wakeLock = pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "AmapBridge:bridge")?.apply {
+                    setReferenceCounted(false)
+                    acquire()
+                }
+            }
+        }
+        if (wifiLock == null) {
+            runCatching {
+                val wm = applicationContext.getSystemService(WifiManager::class.java)
+                val mode = if (Build.VERSION.SDK_INT >= 29) {
+                    WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+                } else {
+                    @Suppress("DEPRECATION")
+                    WifiManager.WIFI_MODE_FULL_HIGH_PERF
+                }
+                wifiLock = wm?.createWifiLock(mode, "AmapBridge:wifi")?.apply {
+                    setReferenceCounted(false)
+                    acquire()
+                }
+            }
+        }
+        EventLogStore.appendNote(
+            LogLevel.INFO,
+            "已启用后台保活: PARTIAL_WAKE_LOCK=${wakeLock?.isHeld == true}, WifiLock=${wifiLock?.isHeld == true}",
+        )
+    }
+
+    private fun releaseKeepAliveLocks() {
+        runCatching { wakeLock?.takeIf { it.isHeld }?.release() }
+        wakeLock = null
+        runCatching { wifiLock?.takeIf { it.isHeld }?.release() }
+        wifiLock = null
+    }
+
     override fun onDestroy() {
         BridgeState.running.value = false
         settingsJob?.cancel()
         scheduler.stop()
         transportManager.stop()
+        releaseKeepAliveLocks()
         udpLoopback?.stop()
         udpLoopback = null
         bleLoopback?.stop()

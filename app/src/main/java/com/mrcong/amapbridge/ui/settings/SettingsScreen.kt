@@ -1,8 +1,12 @@
 package com.mrcong.amapbridge.ui.settings
 
 import android.Manifest
+import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
+import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
@@ -43,6 +47,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.mrcong.amapbridge.log.EventLogStore
 import com.mrcong.amapbridge.settings.AppSettings
@@ -51,6 +56,8 @@ import com.mrcong.amapbridge.settings.SettingsStore
 import com.mrcong.amapbridge.transport.TransportKind
 import com.mrcong.amapbridge.transport.ble.BleScanner
 import com.mrcong.amapbridge.transport.mqtt.MqttTopics
+import com.mrcong.amapbridge.ui.StatusPill
+import com.mrcong.amapbridge.ui.isIgnoringBatteryOptimizations
 import kotlinx.coroutines.launch
 
 private fun blePermissions(): Array<String> =
@@ -75,6 +82,12 @@ fun SettingsScreen() {
     val cur = draft ?: persisted
     val dirty = draft != null && draft != persisted
     val androidIdShort = remember { DeviceIdentity.androidIdShort(context) }
+
+    var batteryIgnoring by remember { mutableStateOf(isIgnoringBatteryOptimizations(context)) }
+    LifecycleResumeEffect(Unit) {
+        batteryIgnoring = isIgnoringBatteryOptimizations(context)
+        onPauseOrDispose { }
+    }
 
     val devPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { }
 
@@ -139,6 +152,43 @@ fun SettingsScreen() {
             SwitchRow("启动桥接时请求高德补发引导信息 / 昼夜状态", cur.requestOnStart) {
                 draft = cur.copy(requestOnStart = it)
             }
+        }
+
+        SettingsCard("后台保活（重要）") {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(Modifier.weight(1f)) {
+                    Text("忽略电池优化", style = MaterialTheme.typography.bodyLarge)
+                    Text(
+                        if (batteryIgnoring) "已忽略电池优化：锁屏/后台时允许持续推送"
+                        else "未忽略：锁屏/切后台可能被系统冻结或限制，导致推送中断",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (batteryIgnoring) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error,
+                    )
+                }
+                StatusPill(if (batteryIgnoring) "已允许" else "未允许", batteryIgnoring)
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(
+                    onClick = { requestIgnoreBatteryOptimization(context) },
+                    enabled = !batteryIgnoring,
+                    modifier = Modifier.weight(1f),
+                ) { Text(if (batteryIgnoring) "已忽略电池优化" else "申请忽略电池优化") }
+                OutlinedButton(
+                    onClick = { openAppDetails(context, context.packageName) },
+                    modifier = Modifier.weight(1f),
+                ) { Text("应用详情/自启动") }
+            }
+            OutlinedButton(
+                onClick = { openAppDetails(context, "com.autonavi.amapauto") },
+                modifier = Modifier.fillMaxWidth(),
+            ) { Text("高德车机版后台设置（防锁屏被冻结）") }
+            Text(
+                "桥接运行时会持有 PARTIAL_WAKE_LOCK 与 Wi-Fi 高性能锁，阻止锁屏后 CPU/Wi-Fi 休眠；" +
+                    "OPPO/ColorOS 还需在 设置 → 电池 → 应用耗电管理 中允许 AmapBridge 完全后台行为/自启动（并在最近任务加锁）。" +
+                    "锁屏后若系统冻结高德车机版，高德会停止发送广播——请同样对高德车机版允许后台运行/忽略电池优化。",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
 
         SettingsCard("开发者选项") {
@@ -385,5 +435,35 @@ private fun InfoRowText(label: String, value: String) {
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(label, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Text(value, style = MaterialTheme.typography.bodyMedium, fontFamily = FontFamily.Monospace, modifier = Modifier.weight(1f))
+    }
+}
+
+private fun requestIgnoreBatteryOptimization(context: Context) {
+    val ok = runCatching {
+        context.startActivity(
+            Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+                data = Uri.parse("package:${context.packageName}")
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            },
+        )
+    }.isSuccess
+    if (!ok) {
+        runCatching {
+            context.startActivity(
+                Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            )
+        }
+    }
+}
+
+private fun openAppDetails(context: Context, pkg: String) {
+    runCatching {
+        context.startActivity(
+            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                data = Uri.parse("package:$pkg")
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            },
+        )
     }
 }
